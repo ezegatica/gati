@@ -1,0 +1,90 @@
+name: Publish @gati packages
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'packages/**'
+  workflow_dispatch:
+    inputs:
+      package:
+        description: 'Optional package directory under packages/ (empty = all packages)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          registry-url: 'https://registry.npmjs.org'
+          cache: 'npm'
+
+      - name: Detect modified packages
+        id: changed
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ -n "${{ github.event.inputs.package }}" ]; then
+              PKGS="${{ github.event.inputs.package }}"
+            else
+              PKGS=$(ls -1 packages)
+            fi
+          elif [ "${{ github.event.before }}" = "0000000000000000000000000000000000000000" ]; then
+            PKGS=$(ls -1 packages)
+          else
+            PKGS=$(git diff --name-only "${{ github.event.before }}" "${{ github.sha }}" -- packages/ \
+              | awk -F/ 'NF>=2 {print $2}' | sort -u)
+          fi
+          echo "packages=$(echo "$PKGS" | tr '\n' ' ' | xargs)" >> "$GITHUB_OUTPUT"
+
+      - name: Install dependencies
+        if: steps.changed.outputs.packages != ''
+        run: npm ci
+
+      - name: Typecheck, build & test monorepo
+        if: steps.changed.outputs.packages != ''
+        run: |
+          npm run typecheck
+          npm run build
+          npm test
+
+      - name: Publish changed packages to npm
+        if: steps.changed.outputs.packages != ''
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          for dir in ${{ steps.changed.outputs.packages }}; do
+            PKG_JSON="packages/$dir/package.json"
+            if [ ! -f "$PKG_JSON" ]; then
+              continue
+            fi
+            NAME=$(node -p "require('./$PKG_JSON').name")
+            VERSION=$(node -p "require('./$PKG_JSON').version")
+            PRIVATE=$(node -p "Boolean(require('./$PKG_JSON').private)")
+
+            if [ "$PRIVATE" = "true" ]; then
+              echo "Skipping private package $NAME"
+              continue
+            fi
+
+            if npm view "${NAME}@${VERSION}" version >/dev/null 2>&1; then
+              echo "$NAME@$VERSION is already published on npm. Bump version to publish."
+            else
+              echo "Publishing $NAME@$VERSION..."
+              npm publish -w "$NAME" --access public --provenance
+            fi
+          done

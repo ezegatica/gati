@@ -1,0 +1,192 @@
+import { createRemoteJWKSet, jwtVerify, type JWTPayload } from 'jose';
+import { generateCodeChallenge, generateCodeVerifier, generateState } from './pkce';
+import type {
+	GatiApp,
+	GatiClientConfig,
+	GatiLoginUrlOptions,
+	GatiTokenResponse,
+	GatiUser,
+	UserRole,
+} from './types';
+
+export class GatiAuthError extends Error {
+	constructor(
+		message: string,
+		public readonly status: number,
+		public readonly code?: string
+	) {
+		super(message);
+		this.name = 'GatiAuthError';
+	}
+}
+
+export class GatiAuthClient {
+	public readonly issuerUrl: string;
+	public readonly loginUiUrl: string;
+	public readonly appId: string;
+	private readonly fetcher: typeof fetch;
+	private jwks: ReturnType<typeof createRemoteJWKSet> | null = null;
+
+	constructor(config: GatiClientConfig) {
+		this.issuerUrl = config.issuerUrl.replace(/\/$/, '');
+		this.loginUiUrl = (config.loginUiUrl || config.issuerUrl).replace(/\/$/, '');
+		this.appId = config.appId;
+		this.fetcher = config.fetch ?? ((...args) => fetch(...args));
+	}
+
+	private getJwks() {
+		if (!this.jwks) {
+			this.jwks = createRemoteJWKSet(new URL(`${this.issuerUrl}/.well-known/jwks.json`));
+		}
+		return this.jwks;
+	}
+
+	public getLoginUrl(options: GatiLoginUrlOptions = {}): string {
+		const url = new URL(`${this.loginUiUrl}/login`);
+		url.searchParams.set('app', this.appId);
+		if (options.redirectUri) url.searchParams.set('redirect_uri', options.redirectUri);
+		if (options.state) url.searchParams.set('state', options.state);
+		if (options.codeChallenge) {
+			url.searchParams.set('code_challenge', options.codeChallenge);
+			url.searchParams.set('code_challenge_method', options.codeChallengeMethod || 'S256');
+		}
+		return url.toString();
+	}
+
+	public getAccountUrl(returnTo?: string): string {
+		const url = new URL(`${this.loginUiUrl}/account`);
+		url.searchParams.set('app', this.appId);
+		if (returnTo) url.searchParams.set('return_to', returnTo);
+		return url.toString();
+	}
+
+	public async createAuthorizationRequest(redirectUri?: string): Promise<{
+		url: string;
+		state: string;
+		codeVerifier: string;
+	}> {
+		const codeVerifier = generateCodeVerifier();
+		const codeChallenge = await generateCodeChallenge(codeVerifier);
+		const state = generateState();
+		const url = this.getLoginUrl({
+			redirectUri,
+			state,
+			codeChallenge,
+			codeChallengeMethod: 'S256',
+		});
+		return { url, state, codeVerifier };
+	}
+
+	public async getAppConfig(): Promise<GatiApp> {
+		const res = await this.fetcher(
+			`${this.issuerUrl}/api/apps/${encodeURIComponent(this.appId)}`
+		);
+		if (!res.ok) {
+			throw new GatiAuthError('Failed to fetch app configuration', res.status);
+		}
+		return res.json() as Promise<GatiApp>;
+	}
+
+	public async exchangeCode(params: {
+		code: string;
+		codeVerifier?: string;
+		redirectUri?: string;
+	}): Promise<GatiTokenResponse> {
+		const res = await this.fetcher(`${this.issuerUrl}/api/auth/token`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				grant_type: 'authorization_code',
+				code: params.code,
+				code_verifier: params.codeVerifier,
+				redirect_uri: params.redirectUri,
+			}),
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<GatiTokenResponse> & {
+			error?: string;
+			code?: string;
+		};
+		if (!res.ok || !data.access_token) {
+			throw new GatiAuthError(
+				data.error || 'Failed to exchange authorization code',
+				res.status,
+				data.code
+			);
+		}
+		return data as GatiTokenResponse;
+	}
+
+	public async refreshToken(refreshToken: string): Promise<GatiTokenResponse> {
+		const res = await this.fetcher(`${this.issuerUrl}/api/auth/token`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				grant_type: 'refresh_token',
+				refresh_token: refreshToken,
+				app: this.appId,
+			}),
+		});
+		const data = (await res.json().catch(() => ({}))) as Partial<GatiTokenResponse> & {
+			error?: string;
+			code?: string;
+		};
+		if (!res.ok || !data.access_token) {
+			throw new GatiAuthError(
+				data.error || 'Failed to refresh access token',
+				res.status,
+				data.code
+			);
+		}
+		return data as GatiTokenResponse;
+	}
+
+	public async logout(params: {
+		accessToken?: string;
+		refreshToken?: string;
+	}): Promise<void> {
+		await this.fetcher(`${this.issuerUrl}/api/auth/logout`, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify({
+				access_token: params.accessToken,
+				refresh_token: params.refreshToken,
+			}),
+		}).catch(() => undefined);
+	}
+
+	public async verifyAccessToken(
+		token: string,
+		options: { requireAdmin?: boolean } = {}
+	): Promise<{ valid: boolean; user?: GatiUser; payload?: JWTPayload }> {
+		try {
+			const { payload } = await jwtVerify(token, this.getJwks(), {
+				algorithms: ['RS256'],
+			});
+
+			const role = (payload.role as UserRole) || 'user';
+			if (options.requireAdmin && role !== 'admin') {
+				return { valid: false };
+			}
+
+			const user: GatiUser = {
+				id: String(payload.sub || ''),
+				email: String(payload.email || ''),
+				role,
+				displayName: typeof payload.name === 'string' ? payload.name : null,
+				emailVerified: Boolean(payload.emailVerified),
+				avatarType:
+					payload.avatarType === 'emoji' ||
+					payload.avatarType === 'google' ||
+					payload.avatarType === 'gravatar'
+						? payload.avatarType
+						: 'gravatar',
+				avatarValue: typeof payload.avatarValue === 'string' ? payload.avatarValue : null,
+				avatarUrl: typeof payload.avatarUrl === 'string' ? payload.avatarUrl : null,
+			};
+
+			return { valid: true, user, payload };
+		} catch {
+			return { valid: false };
+		}
+	}
+}
