@@ -17,6 +17,13 @@ export interface GatiUser {
 	createdAt?: number;
 }
 
+export interface AppEnvironment {
+	name: string;
+	redirectUrl: string;
+	appUrl: string;
+	isDefault: boolean;
+}
+
 export interface GatiApp {
 	id: string;
 	title: string;
@@ -28,10 +35,13 @@ export interface GatiApp {
 	whitelistOnly: boolean;
 	appUrl: string;
 	isActive: boolean;
+	environment?: string;
+	environments?: AppEnvironment[];
 }
 
 export interface GatiAdminUser extends GatiUser {
 	totpEnabled: boolean;
+	isDisabled?: boolean;
 	passkeysCount: number;
 	activeSessions: number;
 	loginMethod: 'password' | 'google' | 'both' | 'none';
@@ -59,12 +69,15 @@ export interface GatiClientConfig {
 	loginUiUrl?: string;
 	/** Registered application ID in Gati Auth */
 	appId: string;
+	/** Optional environment name (e.g., 'production', 'preview', 'development', 'local') */
+	environment?: string;
 	/** Optional custom fetch implementation */
 	fetch?: typeof fetch;
 }
 
 export interface GatiLoginUrlOptions {
 	redirectUri?: string;
+	environment?: string;
 	state?: string;
 	codeChallenge?: string;
 	codeChallengeMethod?: 'S256';

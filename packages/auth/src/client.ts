@@ -24,6 +24,7 @@ export class GatiAuthClient {
 	public readonly issuerUrl: string;
 	public readonly loginUiUrl: string;
 	public readonly appId: string;
+	public readonly environment?: string;
 	private readonly fetcher: typeof fetch;
 	private jwks: ReturnType<typeof createRemoteJWKSet> | null = null;
 
@@ -31,6 +32,7 @@ export class GatiAuthClient {
 		this.issuerUrl = config.issuerUrl.replace(/\/$/, '');
 		this.loginUiUrl = (config.loginUiUrl || config.issuerUrl).replace(/\/$/, '');
 		this.appId = config.appId;
+		this.environment = config.environment;
 		this.fetcher = config.fetch ?? ((...args) => fetch(...args));
 	}
 
@@ -44,6 +46,8 @@ export class GatiAuthClient {
 	public getLoginUrl(options: GatiLoginUrlOptions = {}): string {
 		const url = new URL(`${this.loginUiUrl}/login`);
 		url.searchParams.set('app', this.appId);
+		const envName = options.environment || this.environment;
+		if (envName) url.searchParams.set('environment', envName);
 		if (options.redirectUri) url.searchParams.set('redirect_uri', options.redirectUri);
 		if (options.state) url.searchParams.set('state', options.state);
 		if (options.codeChallenge) {
@@ -77,9 +81,11 @@ export class GatiAuthClient {
 		return { url, state, codeVerifier };
 	}
 
-	public async getAppConfig(): Promise<GatiApp> {
+	public async getAppConfig(environment?: string): Promise<GatiApp> {
+		const envName = environment || this.environment;
+		const qs = envName ? `?environment=${encodeURIComponent(envName)}` : '';
 		const res = await this.fetcher(
-			`${this.issuerUrl}/api/apps/${encodeURIComponent(this.appId)}`
+			`${this.issuerUrl}/api/apps/${encodeURIComponent(this.appId)}${qs}`
 		);
 		if (!res.ok) {
 			throw new GatiAuthError('Failed to fetch app configuration', res.status);

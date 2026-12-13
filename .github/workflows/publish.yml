@@ -3,7 +3,7 @@ name: Publish @gati packages
 on:
   push:
     branches:
-      - main
+      - '**'
     paths:
       - 'packages/**'
   workflow_dispatch:
@@ -14,7 +14,7 @@ on:
         default: ''
 
 permissions:
-  contents: read
+  contents: write
   id-token: write
 
 jobs:
@@ -26,12 +26,14 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Setup Node.js
+      - name: Setup Node.js (without registry-url so npm OIDC Trusted Publishing works)
         uses: actions/setup-node@v4
         with:
           node-version: '24'
-          registry-url: 'https://registry.npmjs.org'
           cache: 'npm'
+
+      - name: Ensure npm >= 11.5.1 for Trusted Publishing OIDC
+        run: npm install -g npm@latest
 
       - name: Detect modified packages
         id: changed
@@ -62,18 +64,27 @@ jobs:
           npm run build
           npm test
 
-      - name: Publish changed packages to npm
+      - name: Auto-bump & publish changed packages (latest on main, beta on branches)
         if: steps.changed.outputs.packages != ''
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        shell: bash
         run: |
+          IS_MAIN=false
+          if [ "${{ github.ref_name }}" = "main" ]; then
+            IS_MAIN=true
+          fi
+
+          BUMPED_FILES=""
+          COMMIT_MSG="chore(release): publish"
+          TAGS=""
+
           for dir in ${{ steps.changed.outputs.packages }}; do
             PKG_JSON="packages/$dir/package.json"
             if [ ! -f "$PKG_JSON" ]; then
               continue
             fi
+
             NAME=$(node -p "require('./$PKG_JSON').name")
-            VERSION=$(node -p "require('./$PKG_JSON').version")
+            LOCAL_VER=$(node -p "require('./$PKG_JSON').version")
             PRIVATE=$(node -p "Boolean(require('./$PKG_JSON').private)")
 
             if [ "$PRIVATE" = "true" ]; then
@@ -81,10 +92,56 @@ jobs:
               continue
             fi
 
-            if npm view "${NAME}@${VERSION}" version >/dev/null 2>&1; then
-              echo "$NAME@$VERSION is already published on npm. Bump version to publish."
+            # Determine base published version on npm
+            PUBLISHED_VER=$(npm view "$NAME" dist-tags.latest 2>/dev/null || echo "")
+
+            if [ -z "$PUBLISHED_VER" ]; then
+              NEXT_BASE="$LOCAL_VER"
             else
-              echo "Publishing $NAME@$VERSION..."
+              # Inspect commits touching this package since before SHA (or last commit)
+              if [ "${{ github.event.before }}" != "0000000000000000000000000000000000000000" ]; then
+                MSGS=$(git log --format=%B "${{ github.event.before }}..${{ github.sha }}" -- "packages/$dir" || echo "")
+              else
+                MSGS=$(git log -n 1 --format=%B || echo "")
+              fi
+
+              BUMP="patch"
+              if echo "$MSGS" | grep -qE "(BREAKING CHANGE|^[a-zA-Z]+(\([^)]+\))?!:)"; then
+                BUMP="major"
+              elif echo "$MSGS" | grep -qE "^feat(\([^)]+\))?:"; then
+                BUMP="minor"
+              fi
+
+              NEXT_BASE=$(node -e "
+                const [maj, min, pat] = '$PUBLISHED_VER'.split('.').map(n => parseInt(n, 10) || 0);
+                if ('$BUMP' === 'major') console.log(\`\${maj + 1}.0.0\`);
+                else if ('$BUMP' === 'minor') console.log(\`\${maj}.\${min + 1}.0\`);
+                else console.log(\`\${maj}.\${min}.\${pat + 1}\`);
+              ")
+            fi
+
+            if [ "$IS_MAIN" = "true" ]; then
+              echo "Publishing stable $NAME@$NEXT_BASE (latest)..."
+              npm version "$NEXT_BASE" --no-git-tag-version -w "$NAME"
               npm publish -w "$NAME" --access public --provenance
+              BUMPED_FILES="$BUMPED_FILES $PKG_JSON"
+              COMMIT_MSG="$COMMIT_MSG $NAME@$NEXT_BASE"
+              TAGS="$TAGS ${NAME}@${NEXT_BASE}"
+            else
+              BETA_VER="${NEXT_BASE}-beta.${{ github.run_number }}"
+              echo "Publishing branch pre-release $NAME@$BETA_VER (tag: beta)..."
+              npm version "$BETA_VER" --no-git-tag-version -w "$NAME"
+              npm publish -w "$NAME" --access public --tag beta --provenance
             fi
           done
+
+          if [ "$IS_MAIN" = "true" ] && [ -n "$BUMPED_FILES" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add $BUMPED_FILES package-lock.json || git add $BUMPED_FILES
+            git commit -m "$COMMIT_MSG [skip ci]" || true
+            for t in $TAGS; do
+              git tag "$t" || true
+            done
+            git push origin HEAD:main --tags
+          fi

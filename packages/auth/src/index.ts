@@ -7,6 +7,7 @@ export {
 	generateState,
 } from './pkce';
 export type {
+	AppEnvironment,
 	AvatarType,
 	GatiAdminUser,
 	GatiApp,

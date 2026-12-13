@@ -12,6 +12,12 @@ export interface UpsertAppInput {
 	whitelistOnly?: boolean;
 	appUrl?: string;
 	isActive?: boolean;
+	environments?: Array<{
+		name: string;
+		redirectUrl: string;
+		appUrl?: string;
+		isDefault?: boolean;
+	}>;
 }
 
 export interface GatiWhitelistEntry {
@@ -78,6 +84,42 @@ export class GatiAdminClient {
 	revokeUserSessions(token: string, userId: string): Promise<{ message: string }> {
 		return this.request<{ message: string }>(
 			`/api/users/${encodeURIComponent(userId)}/tokens`,
+			token,
+			{ method: 'DELETE' }
+		);
+	}
+
+	unverifyUser(token: string, userId: string): Promise<{ message: string }> {
+		return this.request<{ message: string }>(
+			`/api/users/${encodeURIComponent(userId)}/unverify`,
+			token,
+			{ method: 'POST' }
+		);
+	}
+
+	setUserDisabled(
+		token: string,
+		userId: string,
+		disabled: boolean
+	): Promise<{ id: string; isDisabled: boolean }> {
+		return this.request<{ id: string; isDisabled: boolean }>(
+			`/api/users/${encodeURIComponent(userId)}/status`,
+			token,
+			{ method: 'POST', body: JSON.stringify({ disabled }) }
+		);
+	}
+
+	disableUser2FA(token: string, userId: string): Promise<{ id: string; totpEnabled: boolean }> {
+		return this.request<{ id: string; totpEnabled: boolean }>(
+			`/api/users/${encodeURIComponent(userId)}/disable-2fa`,
+			token,
+			{ method: 'POST' }
+		);
+	}
+
+	deleteUser(token: string, userId: string): Promise<{ deleted: boolean; id: string }> {
+		return this.request<{ deleted: boolean; id: string }>(
+			`/api/users/${encodeURIComponent(userId)}`,
 			token,
 			{ method: 'DELETE' }
 		);
