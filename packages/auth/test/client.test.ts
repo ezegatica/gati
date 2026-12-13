@@ -79,6 +79,47 @@ describe('@gati/auth core', () => {
 		}
 	});
 
+	it('verifies ES256 (P-256) access tokens locally via mocked JWKS', async () => {
+		const { privateKey, publicKey } = await generateKeyPair('ES256');
+		const jwk = await exportJWK(publicKey);
+		jwk.kid = 'test-es256-kid';
+		jwk.alg = 'ES256';
+		jwk.use = 'sig';
+
+		const jwt = await new SignJWT({
+			sub: 'u2',
+			email: 'user@ezegatica.com',
+			role: 'user',
+			name: 'Eze EC',
+			avatarType: 'gravatar',
+			emailVerified: true,
+		})
+			.setProtectedHeader({ alg: 'ES256', kid: 'test-es256-kid' })
+			.setIssuedAt()
+			.setExpirationTime('15m')
+			.sign(privateKey);
+
+		const origFetch = globalThis.fetch;
+		globalThis.fetch = (async () =>
+			new Response(JSON.stringify({ keys: [jwk] }), {
+				status: 200,
+				headers: { 'Content-Type': 'application/json' },
+			})) as typeof fetch;
+
+		try {
+			const client = new GatiAuthClient({
+				issuerUrl: 'https://sso.eze.net.ar',
+				appId: 'dashboard',
+			});
+			const res = await client.verifyAccessToken(jwt);
+			expect(res.valid).toBe(true);
+			expect(res.user?.id).toBe('u2');
+			expect(res.user?.email).toBe('user@ezegatica.com');
+		} finally {
+			globalThis.fetch = origFetch;
+		}
+	});
+
 	it('exchanges authorization codes and calls admin APIs', async () => {
 		const calls: Array<{ url: string; method?: string }> = [];
 		const mockFetch: typeof fetch = async (input, init) => {

@@ -166,7 +166,7 @@ export class GatiAuthClient {
 	): Promise<{ valid: boolean; user?: GatiUser; payload?: JWTPayload }> {
 		try {
 			const { payload } = await jwtVerify(token, this.getJwks(), {
-				algorithms: ['RS256'],
+				algorithms: ['ES256', 'RS256'],
 			});
 
 			const role = (payload.role as UserRole) || 'user';
