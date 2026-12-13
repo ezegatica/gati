@@ -57,6 +57,20 @@ function cookieOptions(isHttps: boolean, maxAge: number) {
 	};
 }
 
+function clearAuthCookies(
+	res: NextResponse,
+	names: { access: string; refresh: string; pkce: string },
+	isHttps: boolean
+) {
+	const expired = {
+		...cookieOptions(isHttps, 0),
+		expires: new Date(0),
+	};
+	res.cookies.set(names.access, '', expired);
+	res.cookies.set(names.refresh, '', expired);
+	res.cookies.set(names.pkce, '', expired);
+}
+
 export function createGatiAuthHandlers(config: GatiNextConfig) {
 	const client = new GatiAuthClient(config);
 	const basePath = (config.authBasePath || '/api/auth').replace(/\/$/, '');
@@ -97,21 +111,23 @@ export function createGatiAuthHandlers(config: GatiNextConfig) {
 			let codeVerifier: string | undefined;
 			let next = defaultRedirect;
 
-			if (rawPkce) {
-				try {
-					const parsed = JSON.parse(rawPkce) as {
-						state?: string;
-						codeVerifier?: string;
-						next?: string;
-					};
-					if (parsed.state && state && parsed.state !== state) {
-						return NextResponse.redirect(new URL(`${loginPath}?error=invalid_state`, origin), 302);
-					}
-					codeVerifier = parsed.codeVerifier;
-					if (isSafeRelativePath(parsed.next || null)) next = parsed.next!;
-				} catch {
-					// Ignore malformed cookie
+			if (!rawPkce) {
+				return NextResponse.redirect(new URL(`${loginPath}?error=invalid_state`, origin), 302);
+			}
+
+			try {
+				const parsed = JSON.parse(rawPkce) as {
+					state?: string;
+					codeVerifier?: string;
+					next?: string;
+				};
+				if (!parsed.state || !state || parsed.state !== state) {
+					return NextResponse.redirect(new URL(`${loginPath}?error=invalid_state`, origin), 302);
 				}
+				codeVerifier = parsed.codeVerifier;
+				if (isSafeRelativePath(parsed.next || null)) next = parsed.next!;
+			} catch {
+				return NextResponse.redirect(new URL(`${loginPath}?error=invalid_state`, origin), 302);
 			}
 
 			try {
@@ -159,8 +175,7 @@ export function createGatiAuthHandlers(config: GatiNextConfig) {
 			const refreshToken = request.cookies.get(names.refresh)?.value;
 			await client.logout({ accessToken, refreshToken });
 			const res = NextResponse.redirect(new URL(loginPath, origin), 302);
-			res.cookies.delete(names.access);
-			res.cookies.delete(names.refresh);
+			clearAuthCookies(res, names, isHttps);
 			return res;
 		}
 
@@ -210,12 +225,12 @@ export function createGatiAuthHandlers(config: GatiNextConfig) {
 		const url = new URL(request.url);
 		const action = url.pathname.replace(basePath, '').replace(/^\/+/, '');
 		if (action === 'logout') {
+			const isHttps = getRequestOrigin(request).startsWith('https://');
 			const accessToken = request.cookies.get(names.access)?.value;
 			const refreshToken = request.cookies.get(names.refresh)?.value;
 			await client.logout({ accessToken, refreshToken });
 			const res = NextResponse.json({ ok: true });
-			res.cookies.delete(names.access);
-			res.cookies.delete(names.refresh);
+			clearAuthCookies(res, names, isHttps);
 			return res;
 		}
 		return NextResponse.json({ error: 'Method Not Allowed' }, { status: 405 });

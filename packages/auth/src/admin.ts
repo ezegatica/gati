@@ -18,11 +18,13 @@ export interface UpsertAppInput {
 	adminOnly?: boolean;
 	whitelistOnly?: boolean;
 	appUrl?: string;
+	loginUrl?: string | null;
 	isActive?: boolean;
 	environments?: Array<{
 		name: string;
 		redirectUrl: string;
 		appUrl?: string;
+		loginUrl?: string | null;
 		isDefault?: boolean;
 		whitelistOnly?: boolean;
 	}>;

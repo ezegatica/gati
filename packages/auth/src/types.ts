@@ -21,6 +21,7 @@ export interface AppEnvironment {
 	name: string;
 	redirectUrl: string;
 	appUrl: string;
+	loginUrl?: string | null;
 	isDefault: boolean;
 	whitelistOnly?: boolean;
 }
@@ -68,6 +69,7 @@ export interface GatiApp {
 	adminOnly: boolean;
 	whitelistOnly: boolean;
 	appUrl: string;
+	loginUrl?: string | null;
 	isActive: boolean;
 	environment?: string;
 	environments?: AppEnvironment[];
