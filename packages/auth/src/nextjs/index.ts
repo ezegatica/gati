@@ -88,6 +88,44 @@ export function createGatiAuthHandlers(config: GatiNextConfig) {
 		if (action === 'login') {
 			const nextParam = url.searchParams.get('next');
 			const next = isSafeRelativePath(nextParam) ? nextParam : defaultRedirect;
+			const forceLogin =
+				url.searchParams.get('force') === '1' || url.searchParams.get('prompt') === 'login';
+
+			if (!forceLogin) {
+				const accessToken = request.cookies.get(names.access)?.value;
+				if (accessToken) {
+					const verified = await client.verifyAccessToken(accessToken, {
+						requireAdmin: config.requireAdmin,
+					});
+					if (verified.valid && verified.user) {
+						return NextResponse.redirect(new URL(next, origin), 302);
+					}
+				}
+
+				const refreshToken = request.cookies.get(names.refresh)?.value;
+				if (refreshToken) {
+					try {
+						const tokens = await client.refreshToken(refreshToken);
+						if (!config.requireAdmin || tokens.user.role === 'admin') {
+							const res = NextResponse.redirect(new URL(next, origin), 302);
+							res.cookies.set(
+								names.access,
+								tokens.access_token,
+								cookieOptions(isHttps, tokens.expires_in || ACCESS_COOKIE_MAX_AGE)
+							);
+							res.cookies.set(
+								names.refresh,
+								tokens.refresh_token,
+								cookieOptions(isHttps, REFRESH_COOKIE_MAX_AGE)
+							);
+							return res;
+						}
+					} catch {
+						// Refresh failed, proceed with SSO login
+					}
+				}
+			}
+
 			const { url: authUrl, state, codeVerifier } = await client.createAuthorizationRequest(callbackUrl);
 
 			const res = NextResponse.redirect(authUrl, 302);
@@ -144,6 +182,11 @@ export function createGatiAuthHandlers(config: GatiNextConfig) {
 					);
 					denied.cookies.delete(names.pkce);
 					return denied;
+				}
+
+				const previousRefresh = request.cookies.get(names.refresh)?.value;
+				if (previousRefresh && previousRefresh !== tokens.refresh_token) {
+					void client.logout({ refreshToken: previousRefresh }).catch(() => undefined);
 				}
 
 				const res = NextResponse.redirect(new URL(next, origin), 302);
