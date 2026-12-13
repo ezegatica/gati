@@ -1,6 +1,6 @@
 {
   "name": "@gati/auth",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Unified SSO client, React hooks, and Next.js App Router helpers for Gati Auth",
   "license": "MIT",
   "author": "Ezequiel Gatica <git@ezegatica.com>",
