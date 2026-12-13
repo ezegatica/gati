@@ -24,6 +24,7 @@ npm install file:../gati
 
 ## Guías rápidas por plataforma
 
+- [Checklist para integrar una nueva app](./docs/onboarding-new-app.md)
 - [Integración en Next.js App Router](./docs/nextjs.md)
 - [Integración en React + Vite SPA](./docs/react.md)
 - [Integración en TypeScript puro y Cloudflare Workers](./docs/workers-and-ts.md)

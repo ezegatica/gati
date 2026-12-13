@@ -13,6 +13,8 @@ export interface GatiNextConfig extends GatiClientConfig {
 	loginPath?: string;
 	/** Restrict access exclusively to users with role === 'admin' */
 	requireAdmin?: boolean;
+	/** Verify live token revocation against the SSO backend in middleware (default: Boolean(requireAdmin)) */
+	checkRevocation?: boolean;
 	/** Cookie name prefix (default: gati) */
 	cookiePrefix?: string;
 }
@@ -314,12 +316,38 @@ export function createGatiMiddleware(config: GatiMiddlewareConfig) {
 		let user: GatiUser | undefined;
 		let refreshedTokens: { access: string; refresh: string; expiresIn: number } | null = null;
 
+		const shouldCheckRevocation = config.checkRevocation ?? Boolean(config.requireAdmin);
 		if (accessCookie) {
 			const check = await client.verifyAccessToken(accessCookie, {
 				requireAdmin: config.requireAdmin,
 			});
 			if (check.valid && check.user) {
-				user = check.user;
+				if (shouldCheckRevocation && !isLoginPage) {
+					const issuer = config.issuerUrl.replace(/\/$/, '');
+					const fetcher = config.fetch ?? fetch;
+					try {
+						const valRes = await fetcher(
+							`${issuer}/validate?app=${encodeURIComponent(config.appId)}`,
+							{
+								method: 'POST',
+								headers: { 'Content-Type': 'application/json' },
+								body: JSON.stringify({ token: accessCookie }),
+								cache: 'no-store',
+							}
+						);
+						if (valRes.ok) {
+							const valJson = (await valRes.json().catch(() => null)) as { valid?: boolean } | null;
+							if (valJson?.valid) {
+								user = check.user;
+							}
+						}
+					} catch {
+						// Fail open on transient network errors; keep verified JWT user
+						user = check.user;
+					}
+				} else {
+					user = check.user;
+				}
 			}
 		}
 
@@ -349,15 +377,20 @@ export function createGatiMiddleware(config: GatiMiddlewareConfig) {
 		}
 
 		if (!user) {
-			if (isProtectedApi) {
-				return NextResponse.json(
-					{ error: accessCookie || refreshCookie ? 'Forbidden' : 'Unauthorized' },
-					{ status: accessCookie || refreshCookie ? 403 : 401 }
-				);
+			const res = isProtectedApi
+				? NextResponse.json(
+						{ error: accessCookie || refreshCookie ? 'Forbidden' : 'Unauthorized' },
+						{ status: accessCookie || refreshCookie ? 403 : 401 }
+					)
+				: (() => {
+						const loginUrl = new URL(loginPath, request.url);
+						loginUrl.searchParams.set('next', `${pathname}${search}`);
+						return NextResponse.redirect(loginUrl);
+					})();
+			if (accessCookie || refreshCookie) {
+				clearAuthCookies(res, names, isHttps);
 			}
-			const loginUrl = new URL(loginPath, request.url);
-			loginUrl.searchParams.set('next', `${pathname}${search}`);
-			return NextResponse.redirect(loginUrl);
+			return res;
 		}
 
 		const requestHeaders = new Headers(request.headers);
