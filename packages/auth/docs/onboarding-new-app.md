@@ -14,7 +14,7 @@ Open `https://admin.ezegatica.com/dashboard/apps` and create a new app:
    - `Restringido`: toggle on specific environments if only certain `userGroups` should access them.
 3. **Access Mode**:
    - **Public**: any verified user can sign in.
-   - **Beta (Whitelist)**: restrict to selected `userGroups` and/or individual emails.
+   - **Whitelist**: restrict to selected `userGroups` and/or individual emails.
    - **Solo Admins**: restrict to users with `role === 'admin'`.
 4. **Branding**: configure `title`, `logoUrl`, and `backgroundColor`.
 
