@@ -22,6 +22,40 @@ export interface AppEnvironment {
 	redirectUrl: string;
 	appUrl: string;
 	isDefault: boolean;
+	whitelistOnly?: boolean;
+}
+
+export interface GatiUserGroup {
+	id: string;
+	name: string;
+	description: string | null;
+	memberCount: number;
+	createdAt: number;
+}
+
+export interface GatiUserGroupMember {
+	id: string;
+	email: string;
+	name: string | null;
+	role: UserRole;
+	avatarType: AvatarType;
+	avatarValue: string | null;
+	addedAt: number;
+}
+
+export interface GatiUserGroupDetail {
+	id: string;
+	name: string;
+	description: string | null;
+	createdAt: number;
+	members: GatiUserGroupMember[];
+}
+
+export interface GatiAppGroupAssignment {
+	id: string;
+	name: string;
+	description: string | null;
+	envName: string;
 }
 
 export interface GatiApp {

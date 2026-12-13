@@ -1,5 +1,12 @@
 import { GatiAuthError } from './client';
-import type { GatiAdminUser, GatiApp, UserRole } from './types';
+import type {
+	GatiAdminUser,
+	GatiApp,
+	GatiAppGroupAssignment,
+	GatiUserGroup,
+	GatiUserGroupDetail,
+	UserRole,
+} from './types';
 
 export interface UpsertAppInput {
 	id?: string;
@@ -17,6 +24,7 @@ export interface UpsertAppInput {
 		redirectUrl: string;
 		appUrl?: string;
 		isDefault?: boolean;
+		whitelistOnly?: boolean;
 	}>;
 }
 
@@ -191,5 +199,96 @@ export class GatiAdminClient {
 			token,
 			{ method: 'DELETE' }
 		);
+	}
+
+	// --- User Groups Admin API ---
+
+	listGroups(token: string): Promise<{ groups: GatiUserGroup[] }> {
+		return this.request<{ groups: GatiUserGroup[] }>('/api/groups', token);
+	}
+
+	getGroup(token: string, groupId: string): Promise<{ group: GatiUserGroupDetail }> {
+		return this.request<{ group: GatiUserGroupDetail }>(
+			`/api/groups/${encodeURIComponent(groupId)}`,
+			token
+		);
+	}
+
+	createGroup(
+		token: string,
+		input: { id?: string; name: string; description?: string | null }
+	): Promise<{ group: GatiUserGroup }> {
+		return this.request<{ group: GatiUserGroup }>('/api/groups', token, {
+			method: 'POST',
+			body: JSON.stringify(input),
+		});
+	}
+
+	deleteGroup(token: string, groupId: string): Promise<{ deleted: boolean; id: string }> {
+		return this.request<{ deleted: boolean; id: string }>(
+			`/api/groups/${encodeURIComponent(groupId)}`,
+			token,
+			{ method: 'DELETE' }
+		);
+	}
+
+	addGroupMember(
+		token: string,
+		groupId: string,
+		input: { userId?: string; email?: string }
+	): Promise<{ group: GatiUserGroupDetail }> {
+		return this.request<{ group: GatiUserGroupDetail }>(
+			`/api/groups/${encodeURIComponent(groupId)}/members`,
+			token,
+			{ method: 'POST', body: JSON.stringify(input) }
+		);
+	}
+
+	removeGroupMember(
+		token: string,
+		groupId: string,
+		userId: string
+	): Promise<{ group: GatiUserGroupDetail }> {
+		return this.request<{ group: GatiUserGroupDetail }>(
+			`/api/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(userId)}`,
+			token,
+			{ method: 'DELETE' }
+		);
+	}
+
+	listAppGroups(
+		token: string,
+		appId: string,
+		envName?: string
+	): Promise<{ appId: string; envName: string | null; groups: GatiAppGroupAssignment[] }> {
+		const path =
+			envName && envName !== '*'
+				? `/api/apps/${encodeURIComponent(appId)}/environments/${encodeURIComponent(envName)}/groups`
+				: `/api/apps/${encodeURIComponent(appId)}/groups?env=*`;
+		return this.request<{
+			appId: string;
+			envName: string | null;
+			groups: GatiAppGroupAssignment[];
+		}>(path, token);
+	}
+
+	setAppGroups(
+		token: string,
+		appId: string,
+		groupIds: string[],
+		envName = '*'
+	): Promise<{ appId: string; envName: string; groups: GatiAppGroupAssignment[] }> {
+		const path =
+			envName && envName !== '*'
+				? `/api/apps/${encodeURIComponent(appId)}/environments/${encodeURIComponent(envName)}/groups`
+				: `/api/apps/${encodeURIComponent(appId)}/groups`;
+		return this.request<{
+			appId: string;
+			envName: string;
+			groups: GatiAppGroupAssignment[];
+		}>(path, token, {
+			method: 'PUT',
+			body: JSON.stringify({ groupIds, envName }),
+		});
 	}
 }
