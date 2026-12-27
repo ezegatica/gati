@@ -41,7 +41,12 @@ export class GatiAdminClient {
 	private readonly fetcher: typeof fetch;
 
 	constructor(options: { issuerUrl: string; fetch?: typeof fetch }) {
-		this.issuerUrl = options.issuerUrl.replace(/\/$/, '');
+		const trimmed = options.issuerUrl.trim().replace(/\/$/, '');
+		const parsed = new URL(trimmed);
+		if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+			throw new Error('Invalid issuerUrl: only http and https URLs are allowed');
+		}
+		this.issuerUrl = trimmed;
 		this.fetcher = options.fetch ?? ((...args) => fetch(...args));
 	}
 

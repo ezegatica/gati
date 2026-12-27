@@ -39,6 +39,15 @@ export interface GatiAuthProviderProps extends GatiClientConfig {
 	autoRefresh?: boolean;
 }
 
+function timingSafeEqual(a: string, b: string): boolean {
+	if (a.length !== b.length) return false;
+	let diff = 0;
+	for (let i = 0; i < a.length; i++) {
+		diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+	}
+	return diff === 0;
+}
+
 export function GatiAuthProvider({
 	children,
 	issuerUrl,
@@ -119,7 +128,7 @@ export function GatiAuthProvider({
 						? (JSON.parse(rawPkce) as { state?: string; codeVerifier?: string; redirectUri?: string })
 						: null;
 
-					if (pkce?.state && state && pkce.state !== state) {
+					if (!pkce?.state || !state || !timingSafeEqual(pkce.state, state)) {
 						throw new Error('OAuth state mismatch');
 					}
 

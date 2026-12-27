@@ -39,14 +39,53 @@ function getCookieNames(prefix = 'gati') {
 	};
 }
 
+function timingSafeEqual(a: string, b: string): boolean {
+	if (a.length !== b.length) return false;
+	let diff = 0;
+	for (let i = 0; i < a.length; i++) {
+		diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+	}
+	return diff === 0;
+}
+
 function isSafeRelativePath(path: string | null): path is string {
-	return Boolean(path && path.startsWith('/') && !path.startsWith('//'));
+	if (!path || !path.startsWith('/') || path.startsWith('//')) return false;
+	if (path.includes('\\') || /[\u0000-\u001f\u007f]/.test(path)) return false;
+	try {
+		const resolved = new URL(path, 'https://placeholder.local');
+		return resolved.origin === 'https://placeholder.local';
+	} catch {
+		return false;
+	}
 }
 
 function getRequestOrigin(request: NextRequest): string {
-	const proto = request.headers.get('x-forwarded-proto') || request.nextUrl.protocol.replace(':', '');
-	const host = request.headers.get('x-forwarded-host') || request.headers.get('host') || request.nextUrl.host;
+	const rawProto = request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+	const fallbackProto = request.nextUrl.protocol.replace(':', '').toLowerCase();
+	const proto =
+		rawProto === 'https' || rawProto === 'http'
+			? rawProto
+			: fallbackProto === 'https' || fallbackProto === 'http'
+				? fallbackProto
+				: 'https';
+
+	const rawHost =
+		request.headers.get('x-forwarded-host')?.split(',')[0]?.trim() ||
+		request.headers.get('host')?.trim() ||
+		'';
+	const isSafeHost =
+		Boolean(rawHost) &&
+		!/[\s/\\@\u0000-\u001f\u007f]/.test(rawHost) &&
+		/^[a-zA-Z0-9.\-:\[\]]+$/.test(rawHost);
+	const host = isSafeHost ? rawHost : request.nextUrl.host;
 	return `${proto}://${host}`;
+}
+
+function applySecurityHeaders(res: NextResponse): NextResponse {
+	res.headers.set('X-Content-Type-Options', 'nosniff');
+	res.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+	res.headers.set('Cache-Control', 'no-store');
+	return res;
 }
 
 function cookieOptions(isHttps: boolean, maxAge: number) {
@@ -161,13 +200,21 @@ export function createGatiAuthHandlers(config: GatiNextConfig) {
 					codeVerifier?: string;
 					next?: string;
 				};
-				if (!parsed.state || !state || parsed.state !== state) {
-					return NextResponse.redirect(new URL(`${loginPath}?error=invalid_state`, origin), 302);
+				if (!parsed.state || !state || !timingSafeEqual(parsed.state, state)) {
+					const bad = applySecurityHeaders(
+						NextResponse.redirect(new URL(`${loginPath}?error=invalid_state`, origin), 302)
+					);
+					bad.cookies.delete(names.pkce);
+					return bad;
 				}
 				codeVerifier = parsed.codeVerifier;
 				if (isSafeRelativePath(parsed.next || null)) next = parsed.next!;
 			} catch {
-				return NextResponse.redirect(new URL(`${loginPath}?error=invalid_state`, origin), 302);
+				const bad = applySecurityHeaders(
+					NextResponse.redirect(new URL(`${loginPath}?error=invalid_state`, origin), 302)
+				);
+				bad.cookies.delete(names.pkce);
+				return bad;
 			}
 
 			try {
@@ -205,10 +252,12 @@ export function createGatiAuthHandlers(config: GatiNextConfig) {
 				);
 				return res;
 			} catch (err) {
-				const msg = err instanceof Error ? err.message : 'callback_failed';
-				const failed = NextResponse.redirect(
-					new URL(`${loginPath}?error=${encodeURIComponent(msg)}`, origin),
-					302
+				const msg = (err instanceof Error ? err.message : 'callback_failed').slice(0, 120);
+				const failed = applySecurityHeaders(
+					NextResponse.redirect(
+						new URL(`${loginPath}?error=${encodeURIComponent(msg)}`, origin),
+						302
+					)
 				);
 				failed.cookies.delete(names.pkce);
 				return failed;
@@ -233,7 +282,9 @@ export function createGatiAuthHandlers(config: GatiNextConfig) {
 					requireAdmin: config.requireAdmin,
 				});
 				if (verified.valid && verified.user) {
-					return NextResponse.json({ authenticated: true, user: verified.user });
+					return applySecurityHeaders(
+						NextResponse.json({ authenticated: true, user: verified.user })
+					);
 				}
 			}
 
@@ -241,9 +292,13 @@ export function createGatiAuthHandlers(config: GatiNextConfig) {
 				try {
 					const tokens = await client.refreshToken(refreshToken);
 					if (config.requireAdmin && tokens.user.role !== 'admin') {
-						return NextResponse.json({ authenticated: false }, { status: 403 });
+						return applySecurityHeaders(
+							NextResponse.json({ authenticated: false }, { status: 403 })
+						);
 					}
-					const res = NextResponse.json({ authenticated: true, user: tokens.user });
+					const res = applySecurityHeaders(
+						NextResponse.json({ authenticated: true, user: tokens.user })
+					);
 					res.cookies.set(
 						names.access,
 						tokens.access_token,
@@ -260,7 +315,9 @@ export function createGatiAuthHandlers(config: GatiNextConfig) {
 				}
 			}
 
-			return NextResponse.json({ authenticated: false }, { status: 401 });
+			return applySecurityHeaders(
+				NextResponse.json({ authenticated: false }, { status: 401 })
+			);
 		}
 
 		return NextResponse.json({ error: 'Not Found' }, { status: 404 });
@@ -270,11 +327,18 @@ export function createGatiAuthHandlers(config: GatiNextConfig) {
 		const url = new URL(request.url);
 		const action = url.pathname.replace(basePath, '').replace(/^\/+/, '');
 		if (action === 'logout') {
-			const isHttps = getRequestOrigin(request).startsWith('https://');
+			const origin = getRequestOrigin(request);
+			const reqOrigin = request.headers.get('origin');
+			if (reqOrigin && reqOrigin !== origin) {
+				return applySecurityHeaders(
+					NextResponse.json({ error: 'Forbidden' }, { status: 403 })
+				);
+			}
+			const isHttps = origin.startsWith('https://');
 			const accessToken = request.cookies.get(names.access)?.value;
 			const refreshToken = request.cookies.get(names.refresh)?.value;
 			await client.logout({ accessToken, refreshToken });
-			const res = NextResponse.json({ ok: true });
+			const res = applySecurityHeaders(NextResponse.json({ ok: true }));
 			clearAuthCookies(res, names, isHttps);
 			return res;
 		}
