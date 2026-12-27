@@ -20,6 +20,30 @@ export class GatiAuthError extends Error {
 	}
 }
 
+function assertHttpUrl(raw: string, field: string): string {
+	const trimmed = raw.trim().replace(/\/$/, '');
+	let parsed: URL;
+	try {
+		parsed = new URL(trimmed);
+	} catch {
+		throw new Error(`Invalid ${field}: must be an absolute http(s) URL`);
+	}
+	if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+		throw new Error(`Invalid ${field}: only http and https URLs are allowed`);
+	}
+	return trimmed;
+}
+
+function isSafeHttpUrl(raw: string): boolean {
+	if (!raw || /[\u0000-\u001f\u007f\\]/.test(raw)) return false;
+	try {
+		const parsed = new URL(raw);
+		return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+	} catch {
+		return false;
+	}
+}
+
 export class GatiAuthClient {
 	public readonly issuerUrl: string;
 	public readonly loginUiUrl: string;
@@ -29,8 +53,8 @@ export class GatiAuthClient {
 	private jwks: ReturnType<typeof createRemoteJWKSet> | null = null;
 
 	constructor(config: GatiClientConfig) {
-		this.issuerUrl = config.issuerUrl.replace(/\/$/, '');
-		this.loginUiUrl = (config.loginUiUrl || config.issuerUrl).replace(/\/$/, '');
+		this.issuerUrl = assertHttpUrl(config.issuerUrl, 'issuerUrl');
+		this.loginUiUrl = assertHttpUrl(config.loginUiUrl || config.issuerUrl, 'loginUiUrl');
 		this.appId = config.appId;
 		this.environment = config.environment;
 		this.fetcher = config.fetch ?? ((...args) => fetch(...args));
@@ -48,7 +72,12 @@ export class GatiAuthClient {
 		url.searchParams.set('app', this.appId);
 		const envName = options.environment || this.environment;
 		if (envName) url.searchParams.set('environment', envName);
-		if (options.redirectUri) url.searchParams.set('redirect_uri', options.redirectUri);
+		if (options.redirectUri) {
+			if (!isSafeHttpUrl(options.redirectUri)) {
+				throw new Error('Invalid redirectUri: only http and https URLs are allowed');
+			}
+			url.searchParams.set('redirect_uri', options.redirectUri);
+		}
 		if (options.state) url.searchParams.set('state', options.state);
 		if (options.codeChallenge) {
 			url.searchParams.set('code_challenge', options.codeChallenge);
@@ -60,7 +89,12 @@ export class GatiAuthClient {
 	public getAccountUrl(returnTo?: string): string {
 		const url = new URL(`${this.loginUiUrl}/account`);
 		url.searchParams.set('app', this.appId);
-		if (returnTo) url.searchParams.set('return_to', returnTo);
+		if (returnTo) {
+			if (!isSafeHttpUrl(returnTo)) {
+				throw new Error('Invalid returnTo: only http and https URLs are allowed');
+			}
+			url.searchParams.set('return_to', returnTo);
+		}
 		return url.toString();
 	}
 
@@ -162,12 +196,24 @@ export class GatiAuthClient {
 
 	public async verifyAccessToken(
 		token: string,
-		options: { requireAdmin?: boolean } = {}
+		options: { requireAdmin?: boolean; issuer?: string; audience?: string | string[] } = {}
 	): Promise<{ valid: boolean; user?: GatiUser; payload?: JWTPayload }> {
 		try {
-			const { payload } = await jwtVerify(token, this.getJwks(), {
+			const verifyOptions: Parameters<typeof jwtVerify>[2] = {
 				algorithms: ['ES256', 'RS256'],
-			});
+				requiredClaims: ['sub', 'exp'],
+			};
+			if (options.issuer) {
+				verifyOptions.issuer = options.issuer;
+			}
+			if (options.audience) {
+				verifyOptions.audience = options.audience;
+			}
+			const { payload } = await jwtVerify(token, this.getJwks(), verifyOptions);
+
+			if (typeof payload.sub !== 'string' || !payload.sub.trim()) {
+				return { valid: false };
+			}
 
 			const role = (payload.role as UserRole) || 'user';
 			if (options.requireAdmin && role !== 'admin') {
@@ -175,7 +221,7 @@ export class GatiAuthClient {
 			}
 
 			const user: GatiUser = {
-				id: String(payload.sub || ''),
+				id: payload.sub,
 				email: String(payload.email || ''),
 				role,
 				displayName: typeof payload.name === 'string' ? payload.name : null,

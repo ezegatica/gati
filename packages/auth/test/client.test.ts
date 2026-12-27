@@ -168,4 +168,71 @@ describe('@gati/auth core', () => {
 		expect(apps).toEqual([]);
 		expect(calls).toHaveLength(2);
 	});
+
+	it('rejects non-http(s) URLs in constructor, getLoginUrl, and getAccountUrl', () => {
+		expect(
+			() => new GatiAuthClient({ issuerUrl: 'javascript:alert(1)', appId: 'dashboard' })
+		).toThrow();
+		expect(
+			() => new GatiAdminClient({ issuerUrl: 'data:text/html,hi' })
+		).toThrow();
+
+		const client = new GatiAuthClient({
+			issuerUrl: 'https://sso.eze.net.ar',
+			appId: 'dashboard',
+		});
+		expect(() => client.getLoginUrl({ redirectUri: 'javascript:alert(1)' })).toThrow();
+		expect(() => client.getAccountUrl('javascript:alert(1)')).toThrow();
+		expect(() => client.getAccountUrl('https://app.ezegatica.com/home')).not.toThrow();
+	});
+
+	it('enforces required claims (sub, exp) and optional issuer/audience in verifyAccessToken', async () => {
+		const { privateKey, publicKey } = await generateKeyPair('ES256');
+		const jwk = await exportJWK(publicKey);
+		jwk.kid = 'sec-kid';
+		jwk.alg = 'ES256';
+		jwk.use = 'sig';
+
+		const origFetch = globalThis.fetch;
+		globalThis.fetch = (async () =>
+			new Response(JSON.stringify({ keys: [jwk] }), {
+				status: 200,
+				headers: { 'Content-Type': 'application/json' },
+			})) as typeof fetch;
+
+		try {
+			const client = new GatiAuthClient({
+				issuerUrl: 'https://sso.eze.net.ar',
+				appId: 'dashboard',
+			});
+
+			const noExp = await new SignJWT({ sub: 'u1', email: 'a@b.com' })
+				.setProtectedHeader({ alg: 'ES256', kid: 'sec-kid' })
+				.setIssuedAt()
+				.sign(privateKey);
+			expect((await client.verifyAccessToken(noExp)).valid).toBe(false);
+
+			const noSub = await new SignJWT({ email: 'a@b.com' })
+				.setProtectedHeader({ alg: 'ES256', kid: 'sec-kid' })
+				.setIssuedAt()
+				.setExpirationTime('15m')
+				.sign(privateKey);
+			expect((await client.verifyAccessToken(noSub)).valid).toBe(false);
+
+			const withIss = await new SignJWT({ sub: 'u1', email: 'a@b.com' })
+				.setProtectedHeader({ alg: 'ES256', kid: 'sec-kid' })
+				.setIssuer('https://other.example')
+				.setIssuedAt()
+				.setExpirationTime('15m')
+				.sign(privateKey);
+			expect(
+				(await client.verifyAccessToken(withIss, { issuer: 'https://sso.eze.net.ar' })).valid
+			).toBe(false);
+			expect(
+				(await client.verifyAccessToken(withIss, { issuer: 'https://other.example' })).valid
+			).toBe(true);
+		} finally {
+			globalThis.fetch = origFetch;
+		}
+	});
 });
